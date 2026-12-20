@@ -1,6 +1,6 @@
 # BMTC Delay Predictor
 
-> Know when your bus will really come.
+> Compare the timetable with estimated delays on 12 Bengaluru bus routes.
 
 [![Build APK](https://github.com/chiragparamesh/bmtc_predictor/actions/workflows/build-apk.yml/badge.svg)](https://github.com/chiragparamesh/bmtc_predictor/actions/workflows/build-apk.yml)
 
@@ -8,7 +8,7 @@
 
 BMTC bus arrival times in Bengaluru are unreliable. The timetable says 8:30; the bus shows up at 8:52, or after a heavy shower, much later. Commuters on Silk Board, the Outer Ring Road and Majestic routes plan around guesswork.
 
-This app shows, for any stop on the busiest routes, the **scheduled** time, the **expected** time (schedule + predicted delay) and a **"90% by"** time, so you know when to be at the stop. Riders tap **"Bus arrived"** to collect real ground truth, which corrects the predictions on the phone and is exported to retrain the model in Colab.
+Search a stop to compare scheduled and estimated arrivals. The app works from a bundled timetable and a small model. It has no live bus positions. Rider reports stay on the device unless you export them.
 
 ## Features
 
@@ -18,7 +18,7 @@ This app shows, for any stop on the busiest routes, the **scheduled** time, the 
 | Stop search in English and Kannada (ಕನ್ನಡ), recent and popular stops | ✅ Built |
 | Upcoming buses per stop with scheduled times (peak-hour running times from GTFS) | ✅ Built |
 | Predicted delay per stop from a small model trained in Colab (median + 90% quantile) | ✅ Built |
-| "90% chance it arrives by 8:42" | ✅ Built |
+| “90% by” estimate from the model’s upper quantile | ✅ Built |
 | Bus timeline: delay building up stop by stop | ✅ Built |
 | Rain mode toggle | ✅ Built |
 | "Bus arrived" reports stored on the phone | ✅ Built |
@@ -65,8 +65,8 @@ Full design and roadmap: [docs/architecture.md](docs/architecture.md). Training:
 
 * **Inputs (11):** hour of day (sin/cos), weekend, progress along the trip, minutes since the trip started, corridor flags (ORR, Silk Board, Majestic, airport), AC Vajra, rain intensity.
 * **Outputs:** median delay (q50) and the 90th percentile (q90), trained with pinball loss. q90 = q50 + softplus(·), so it can never be below the median.
-* **Size:** 11 → 24 → 24 → 2 MLP, 10 KB of JSON weights, evaluated in plain Dart on Android and in Chrome. A Dart-vs-Python parity test checks the exported predictions.
-* **Honest status:** no public dataset of real BMTC arrival times exists, so **v0 is trained on a documented traffic prior** (peak hours, corridor, rain, progress), not on observed delays. The app labels it an early estimate. Real "Bus arrived" reports correct it on the phone right away (per-route shrinkage) and are exported to retrain in Colab.
+* **Size:** 11 → 24 → 24 → 2 MLP with JSON weights, evaluated in plain Dart on Android and in Chrome. A Dart-vs-Python parity test checks the exported predictions.
+* **What the estimates mean.** The [bundled model](assets/models/delay_model.json) uses timetable feed `20260907` and a simulated traffic prior with zero rider reports. Its 90% estimate has not been validated against real bus arrivals. The [on-device correction](lib/features/prediction/domain/delay_predictor.dart) adjusts the estimates without retraining the network.
 
 v0 test metrics (on the prior's own held-out samples):
 
@@ -88,24 +88,47 @@ v0 test metrics (on the prior's own held-out samples):
 | Storage | shared_preferences (reports, rain mode, recent stops) |
 | CI | GitHub Actions builds the release APK on every push |
 
-## Tests
+## Run in Chrome
+
+Use Flutter **3.47.9** with Dart **3.13.7** to match [the Android build](.github/workflows/build-apk.yml). With Git, Flutter and Chrome installed, run the following from a terminal. If you already have a checkout, start in the project folder at `flutter pub get`.
 
 ```bash
-flutter test
-```
-
-Timetable lookup (peak profiles, trips crossing midnight, terminating buses), Dart/Python model parity, sanity checks (peak > night, rain > dry), report correction, CSV export, and a widget test for search → stop → "Bus arrived" → reports.
-
-## How to run
-
-```bash
+git clone https://github.com/chiragparamesh/bmtc_predictor.git
+cd bmtc_predictor
 flutter pub get
 flutter run -d chrome
 ```
 
-Install on the phone: push to GitHub, open **Actions → Build APK → latest run**, download the `bmtc_predictor-release-apk` artifact and install it on the Pixel 9a. APKs are never built locally.
+### Try a stop without recording a trip
 
-Retrain the model: open `ml/notebooks/01_train_delay_model.ipynb` in Google Colab (see [ml/README.md](ml/README.md)).
+1. Search for **Central Silk Board** and select a direction. If the next two hours are empty, choose **Plan for later** and try 8:30 am IST.
+2. Compare **Scheduled** with **Expected** (median delay added) and **90% by** (the model's upper estimate). Tap a bus for the stop-by-stop timeline.
+3. Toggle **Rain mode** and compare the same trip. The toggle supplies an input to the model. It does not read live weather.
+
+### Record and export an actual arrival
+
+Switch back to **Now**. **Arrived** is only available for eligible, unreported trips near their scheduled time. The [report rule](lib/features/arrival_report/presentation/report_sheet.dart) allows 30 minutes early through 120 minutes late. Confirm only when you see the bus. A report adjusts later estimates for that route on this device.
+
+Open **Your reports → Copy reports as CSV** after the first report. Paste the clipboard into `reports.csv` for the [Colab workflow](ml/README.md). Export before switching devices or clearing app data. The CSV includes stop IDs and journey times.
+
+## Tests
+
+Run the checks from the project root in a separate terminal.
+
+```bash
+flutter analyze
+flutter test
+```
+
+The [timetable tests](test/unit/network_test.dart) cover peak times, midnight crossings and terminating buses. Prediction tests check the exported model, rain and peak-hour effects, report corrections and CSV export. The [widget tests](test/widget/app_flow_test.dart) cover search, reporting an arrival and switching to Kannada stop names.
+
+## Android APK
+
+Open [Build APK](https://github.com/chiragparamesh/bmtc_predictor/actions/workflows/build-apk.yml) and select a successful run. Under **Artifacts**, download `bmtc_predictor-release-apk` and unzip it to find `app-release.apk`. The workflow keeps artifacts for 14 days. If a download has expired, a maintainer can select **Run workflow** on `main` to build another copy without a code change.
+
+## Refresh the model
+
+To retrain, open the [training notebook](ml/notebooks/01_train_delay_model.ipynb) in Colab. After replacing the exported weights, run `flutter test test/unit/prediction_test.dart` to compare Dart predictions with the exported Python examples.
 
 ## Screenshots
 
